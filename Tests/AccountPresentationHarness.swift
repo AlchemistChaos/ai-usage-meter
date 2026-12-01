@@ -180,6 +180,41 @@ enum AccountPresentationHarness {
                 == "A 5h 75 · W 51 · F 36 · C 45",
             "all selected limits should be explicit")
 
+        let gemini = account(.gemini, "antigravity", active: true, windows: [
+            window("5h", minutes: 300, used: 7),
+            window("Weekly", minutes: 10_080, used: 3),
+            window("3P 5h", minutes: 300, used: 0),
+            window("3P wk", minutes: 10_080, used: 0),
+        ])
+        let groupedWithGemini = AccountPresentation.groups([claude, codex, gemini])
+        expect(groupedWithGemini.map(\.provider) == [.claude, .codex, .gemini],
+               "Gemini group should appear after Claude and Codex when present")
+        expect(
+            AccountPresentation.menuLabel(for: [claude, codex, gemini])
+                == "A 75 · C 45 · G 93",
+            "default menu label should include Gemini 5h when agy is present")
+        let withGeminiBoth = MenuBarSelection(
+            showsClaudeFiveHour: true,
+            showsClaudeWeekly: false,
+            showsClaudeFable: false,
+            showsCodexWeekly: true,
+            showsGeminiFiveHour: true,
+            showsGeminiWeekly: true)
+        expect(
+            AccountPresentation.menuLabel(
+                for: [claude, codex, gemini], selection: withGeminiBoth)
+                == "A 75 · C 45 · G 5h 93 · W 97",
+            "selecting both Gemini metrics should label 5h and W explicitly")
+        let erroredFableClaude = account(
+            .claude, "errored-fable", active: true,
+            windows: [fiveHour, weekly, fable],
+            status: .error("OAuth expired"))
+        expect(
+            AccountPresentation.menuLabel(
+                for: [erroredFableClaude], selection: allMetrics)
+                == "A 5h — · W — · F —",
+            "errored Claude accounts must not leak stale Fable percentages into the menu bar")
+
         let weeklyOnly = MenuBarSelection(
             showsClaudeFiveHour: false,
             showsClaudeWeekly: true,

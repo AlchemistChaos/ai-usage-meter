@@ -21,11 +21,13 @@ rg -Uq 'Text\("Usage"\)\n\s+\.font\(\.system\(size: 10,' "$view" || {
   echo "FAIL: Usage should match the Updated text size" >&2
   exit 1
 }
-rg -q '\? "Claude"|: "Codex"' "$view" || {
+rg -q 'case \.claude: return "Claude"' "$view" \
+  && rg -q 'case \.codex: return "Codex"' "$view" \
+  && rg -q 'case \.gemini: return "Gemini"' "$view" || {
   echo "FAIL: concise provider labels are missing" >&2
   exit 1
 }
-rg -Uq 'Text\(provider == \.claude \? "Claude" : "Codex"\)\n\s+\.font\(\.system\(size: 9, weight: \.semibold\)\)\n\s+\.foregroundStyle\(\.white\)' "$view" || {
+rg -Uq 'Text\(title\)\n\s+\.font\(\.system\(size: 9, weight: \.semibold\)\)\n\s+\.foregroundStyle\(\.white\)' "$view" || {
   echo "FAIL: provider headings should match metadata size and remain white" >&2
   exit 1
 }
@@ -101,6 +103,8 @@ rg -Fq 'Toggle("Claude 5-hour"' "$view" || exit 1
 rg -Fq 'Toggle("Claude weekly"' "$view" || exit 1
 rg -Fq 'Toggle("Claude Fable"' "$view" || exit 1
 rg -Fq 'Toggle("Codex weekly"' "$view" || exit 1
+rg -Fq 'Toggle("Gemini 5-hour"' "$view" || exit 1
+rg -Fq 'Toggle("Gemini weekly"' "$view" || exit 1
 rg -q 'Add OpenAI Codex account' "$view" || {
   echo "FAIL: isolated Codex login action is missing" >&2
   exit 1

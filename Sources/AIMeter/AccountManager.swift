@@ -25,6 +25,12 @@ final class AccountManager: ObservableObject {
     private var claudePollInFlight = false
     private var claudeUsageError: String?
     private var claudeProfileErrorsByUUID: [String: String] = [:]
+    private var claudeOAuthReconnectUUIDs = Set<String>()
+    /// Antigravity (`agy`) usage is a local zero-token CLI command — poll at most once a minute.
+    private var lastGeminiPoll: Date?
+    private var lastGeminiLiveCapturedAt: Date?
+    private var geminiPollInFlight = false
+    private var geminiUsageError: String?
     /// Email of the card whose Reconnect started the pending sign-in, and the
     /// notice shown until the next sign-in when a different account signed in.
     private var reconnectTargetEmail: [ProviderKind: String] = [:]
@@ -46,6 +52,7 @@ final class AccountManager: ObservableObject {
         pollCodexUsageIfStale()
         pollSavedCodexProfilesIfStale()
         pollClaudeUsageIfStale()
+        pollGeminiUsageIfStale()
     }
 
     /// Swap real emails for distinct placeholders when demo mode is on.
@@ -59,6 +66,7 @@ final class AccountManager: ObservableObject {
     private func rebuildAccounts() {
         var result = codexAccounts()
         result.append(contentsOf: claudeAccounts())
+        result.append(contentsOf: geminiAccounts())
         accounts = Self.applyDemoLabels(result)
     }
 
@@ -328,7 +336,8 @@ final class AccountManager: ObservableObject {
             status: cached.map { isActive ? .live($0.capturedAt) : .cached($0.capturedAt) }
                 ?? .noData(reason: isActive
                     ? "sign in via “Add Claude account…” below to see limits"
-                    : "no reading yet"))
+                    : "no reading yet"),
+            oauthNeedsReconnect: uuid.map { claudeOAuthReconnectUUIDs.contains($0) } ?? false)
     }
 
     /// Fetch usage for EVERY Claude account. The per-account statusline
@@ -440,6 +449,11 @@ final class AccountManager: ObservableObject {
         claudeProfileErrorsByUUID[uuid] = outcome.needsReconnect
             ? ClaudeProvider.reconnectAccountMessage
             : nil
+        if outcome.oauthNeedsReconnect && !outcome.needsReconnect {
+            claudeOAuthReconnectUUIDs.insert(uuid)
+        } else {
+            claudeOAuthReconnectUUIDs.remove(uuid)
+        }
         // A dead login is shown on the account's own card; the banner keeps
         // only failures that have no card-level signal.
         if let failure = outcome.failure, !outcome.needsReconnect {
@@ -447,8 +461,69 @@ final class AccountManager: ObservableObject {
         }
     }
 
+    // MARK: - Gemini / Antigravity (`agy -p /usage`)
+
+    private func geminiAccounts() -> [Account] {
+        let cached = SnapshotCache.get(accountID: AntigravityProvider.accountCacheKey)
+        guard AntigravityProvider.isInstalled() || cached != nil else { return [] }
+
+        let status: DataStatus
+        if let cached {
+            if lastGeminiLiveCapturedAt == cached.capturedAt {
+                status = .live(cached.capturedAt)
+            } else {
+                status = .cached(cached.capturedAt)
+            }
+        } else if let error = geminiUsageError {
+            status = .error(error)
+        } else {
+            status = .noData(reason: "polling agy usage…")
+        }
+
+        return [Account(
+            provider: .gemini,
+            profileName: AntigravityProvider.defaultProfileName,
+            email: "Antigravity (agy)",
+            plan: cached?.plan ?? "agy",
+            isActive: true,
+            windows: cached?.projectedWindows() ?? [],
+            status: status)]
+    }
+
+    private func pollGeminiUsageIfStale() {
+        guard AntigravityProvider.isInstalled(),
+              !geminiPollInFlight,
+              lastGeminiPoll.map({ -$0.timeIntervalSinceNow >= 60 }) ?? true
+        else { return }
+
+        geminiPollInFlight = true
+        Task { @MainActor in
+            defer {
+                geminiPollInFlight = false
+                lastGeminiPoll = Date()
+            }
+            do {
+                let snapshot = try await AntigravityProvider.fetchSnapshot()
+                SnapshotCache.put(
+                    accountID: AntigravityProvider.accountCacheKey,
+                    snapshot: snapshot)
+                if let cached = SnapshotCache.get(accountID: AntigravityProvider.accountCacheKey) {
+                    lastGeminiLiveCapturedAt = cached.capturedAt
+                }
+                geminiUsageError = nil
+                publishUsageErrors()
+                rebuildAccounts()
+            } catch {
+                geminiUsageError = error.localizedDescription
+                publishUsageErrors()
+                rebuildAccounts()
+            }
+        }
+    }
+
     private func publishUsageErrors() {
-        let errors = [reconnectNotice, codexUsageError, claudeUsageError].compactMap { $0 }
+        let errors = [reconnectNotice, codexUsageError, claudeUsageError, geminiUsageError]
+            .compactMap { $0 }
         lastError = errors.isEmpty ? nil : errors.joined(separator: " · ")
     }
 
@@ -499,6 +574,9 @@ final class AccountManager: ObservableObject {
                 loginHint: account.email,
                 pasteCode: true)
         case .codex: beginCodexLogin()
+        case .gemini:
+            lastGeminiPoll = nil
+            pollGeminiUsageIfStale()
         }
         reconnectTargetEmail[account.provider] = account.email
     }

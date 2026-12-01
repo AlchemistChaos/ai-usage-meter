@@ -71,6 +71,7 @@ enum ClaudeProvider {
         var req = URLRequest(url: URL(string: "https://api.anthropic.com/api/oauth/usage")!)
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         req.setValue("oauth-2025-04-20", forHTTPHeaderField: "anthropic-beta")
+        req.setValue("claude-code/2.1.332", forHTTPHeaderField: "User-Agent")
         req.timeoutInterval = 15
 
         let (data, resp) = try await URLSession.shared.data(for: req)
@@ -78,6 +79,135 @@ enum ClaudeProvider {
             throw URLError(.badServerResponse)
         }
         return try decodeUsageResponse(data: data, statusCode: http.statusCode)
+    }
+
+    private static func parseDouble(_ value: Any?) -> Double? {
+        if let value = value as? Double { return value }
+        if let value = value as? Int { return Double(value) }
+        if let value = value as? NSNumber { return value.doubleValue }
+        if let value = value as? String { return Double(value) }
+        return nil
+    }
+
+    private static func parseDate(_ value: Any?) -> Date? {
+        if let seconds = parseDouble(value), seconds > 0 {
+            let divisor = seconds > 10_000_000_000 ? 1000.0 : 1.0
+            let date = Date(timeIntervalSince1970: seconds / divisor)
+            return date.timeIntervalSince1970 > 86_400 ? date : nil
+        }
+        guard let string = value as? String, !string.isEmpty else { return nil }
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = fractional.date(from: string) {
+            return date.timeIntervalSince1970 > 86_400 ? date : nil
+        }
+        let plain = ISO8601DateFormatter()
+        plain.formatOptions = [.withInternetDateTime]
+        if let date = plain.date(from: string) {
+            return date.timeIntervalSince1970 > 86_400 ? date : nil
+        }
+        return nil
+    }
+
+    private static func humanizeModelScope(_ raw: String) -> String {
+        let lower = raw.lowercased()
+        if lower.contains("fable") { return "Fable" }
+        if lower.contains("opus") { return "Opus" }
+        if lower.contains("sonnet") { return "Sonnet" }
+        if lower.contains("haiku") { return "Haiku" }
+        let cleaned = raw
+            .replacingOccurrences(of: "claude-", with: "")
+            .replacingOccurrences(of: "claude_", with: "")
+            .replacingOccurrences(of: "_", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return raw }
+        return cleaned.prefix(1).uppercased() + cleaned.dropFirst()
+    }
+
+    private static func appendScopedWindows(
+        from root: [String: Any],
+        into windows: inout [UsageWindow],
+        advancePast: Date? = nil
+    ) {
+        var seenLabels = Set(windows.map { $0.label.lowercased() })
+
+        func addUnique(_ candidate: UsageWindow) {
+            let key = candidate.label.lowercased()
+            guard !seenLabels.contains(key) else { return }
+            seenLabels.insert(key)
+            windows.append(candidate)
+        }
+
+        func normalizeReset(_ resets: Date?, minutes: Int) -> Date? {
+            guard let advancePast, var reset = resets else { return resets }
+            let interval = TimeInterval(minutes * 60)
+            while interval > 0, reset <= advancePast {
+                reset = reset.addingTimeInterval(interval)
+            }
+            return reset
+        }
+
+        // 1. Model-scoped entries in the `limits` array (e.g. weekly_scoped Fable).
+        if let limits = root["limits"] as? [[String: Any]] {
+            for l in limits {
+                guard let kind = l["kind"] as? String,
+                      kind != "session", kind != "weekly_all",
+                      let percent = parseDouble(
+                        l["percent"] ?? l["utilization"] ?? l["used_percentage"]),
+                      let scope = l["scope"] as? [String: Any]
+                else { continue }
+                let modelObj = scope["model"] as? [String: Any]
+                let modelName = (modelObj?["display_name"] as? String)
+                    ?? (modelObj?["name"] as? String)
+                    ?? (modelObj?["id"] as? String).map(humanizeModelScope)
+                    ?? (scope["model"] as? String).map(humanizeModelScope)
+                let isWeekly = (l["group"] as? String) == "weekly"
+                    || kind.localizedCaseInsensitiveContains("weekly")
+                    || kind.localizedCaseInsensitiveContains("seven_day")
+                let minutes = isWeekly ? 10_080 : 300
+                let resets = normalizeReset(parseDate(l["resets_at"]), minutes: minutes)
+                let label = "\(modelName ?? kind) \(isWeekly ? "wk" : "")"
+                    .trimmingCharacters(in: .whitespaces)
+                addUnique(UsageWindow(
+                    label: label,
+                    usedPercent: percent,
+                    windowMinutes: minutes,
+                    resetsAt: resets))
+            }
+        }
+
+        // 2. Top-level model-scoped keys (e.g. seven_day_fable, seven_day_opus,
+        //    seven_day_sonnet, five_hour_fable) returned by Anthropic's usage
+        //    endpoint and newer statusline payloads.
+        let ignoredSuffixes: Set<String> = [
+            "oauth_apps", "cowork", "extra_usage", "overage", "overage_included",
+        ]
+        let sortedKeys = root.keys.sorted()
+        for key in sortedKeys {
+            let prefixInfo: (suffix: String, isWeekly: Bool, minutes: Int)?
+            if key.hasPrefix("seven_day_") {
+                prefixInfo = (String(key.dropFirst("seven_day_".count)), true, 10_080)
+            } else if key.hasPrefix("five_hour_") {
+                prefixInfo = (String(key.dropFirst("five_hour_".count)), false, 300)
+            } else {
+                prefixInfo = nil
+            }
+            guard let info = prefixInfo,
+                  !info.suffix.isEmpty,
+                  !ignoredSuffixes.contains(info.suffix.lowercased()),
+                  let dict = root[key] as? [String: Any],
+                  let used = parseDouble(
+                    dict["utilization"] ?? dict["used_percentage"] ?? dict["percent"])
+            else { continue }
+            let resets = normalizeReset(parseDate(dict["resets_at"]), minutes: info.minutes)
+            let modelLabel = humanizeModelScope(info.suffix)
+            let label = info.isWeekly ? "\(modelLabel) wk" : "\(modelLabel) 5h"
+            addUnique(UsageWindow(
+                label: label,
+                usedPercent: used,
+                windowMinutes: info.minutes,
+                resetsAt: resets))
+        }
     }
 
     static func decodeUsageResponse(data: Data, statusCode: Int) throws -> [UsageWindow] {
@@ -95,12 +225,12 @@ enum ClaudeProvider {
         guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         else { throw URLError(.cannotParseResponse) }
 
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         func window(_ key: String, label: String, minutes: Int) -> UsageWindow? {
             guard let w = obj[key] as? [String: Any],
-                  let used = w["utilization"] as? Double else { return nil }
-            let resets = (w["resets_at"] as? String).flatMap { iso.date(from: $0) }
+                  let used = parseDouble(
+                    w["utilization"] ?? w["used_percentage"] ?? w["percent"])
+            else { return nil }
+            let resets = parseDate(w["resets_at"])
             return UsageWindow(
                 label: label, usedPercent: used,
                 windowMinutes: minutes, resetsAt: resets)
@@ -111,27 +241,7 @@ enum ClaudeProvider {
             window("seven_day", label: "Weekly", minutes: 10_080),
         ].compactMap { $0 }
 
-        // The `limits` array additionally carries model-scoped caps (e.g. a
-        // per-model weekly limit) that can be critical while the overall
-        // weekly still looks fine — surface those too.
-        if let limits = obj["limits"] as? [[String: Any]] {
-            for l in limits {
-                guard let kind = l["kind"] as? String,
-                      kind != "session", kind != "weekly_all",  // already shown
-                      let percent = l["percent"] as? Double,
-                      let scope = l["scope"] as? [String: Any]
-                else { continue }
-                let model = (scope["model"] as? [String: Any])?["display_name"] as? String
-                let resets = (l["resets_at"] as? String).flatMap { iso.date(from: $0) }
-                let isWeekly = (l["group"] as? String) == "weekly"
-                windows.append(UsageWindow(
-                    label: "\(model ?? kind) \(isWeekly ? "wk" : "")"
-                        .trimmingCharacters(in: .whitespaces),
-                    usedPercent: percent,
-                    windowMinutes: isWeekly ? 10_080 : 300,
-                    resetsAt: resets))
-            }
-        }
+        appendScopedWindows(from: obj, into: &windows)
         return windows
     }
 
@@ -208,10 +318,11 @@ enum ClaudeProvider {
                 resetsAt: resetsAt)
         }
 
-        let windows = [
+        var windows = [
             window("five_hour", label: "5h", minutes: 300),
             window("seven_day", label: "Weekly", minutes: 10_080),
         ].compactMap { $0 }
+        appendScopedWindows(from: rateLimits, into: &windows, advancePast: capturedAt)
         guard !windows.isEmpty else { return nil }
         return .init(windows: windows, plan: nil, capturedAt: capturedAt)
     }
@@ -222,10 +333,14 @@ enum ClaudeProvider {
         now: Date = Date()
     ) -> CodexProvider.Snapshot {
         let statuslineLabels = Set(statusline.windows.map(\.label))
+        // Only carry forward cached model-scoped windows that have an active
+        // future reset timestamp. Windows without a resetsAt (e.g. an old 0%
+        // reading from before OAuth expired) would otherwise survive forever
+        // and falsely report 100% left.
         let preserved = cached?.projectedWindows(
             now: now,
             dropsExpiredWindows: true)
-            .filter { !statuslineLabels.contains($0.label) } ?? []
+            .filter { !statuslineLabels.contains($0.label) && $0.resetsAt != nil } ?? []
         return .init(
             windows: statusline.windows + preserved,
             plan: statusline.plan ?? cached?.plan,
@@ -236,6 +351,19 @@ enum ClaudeProvider {
         let snapshot: CodexProvider.Snapshot?
         let failure: String?
         let needsReconnect: Bool
+        let oauthNeedsReconnect: Bool
+
+        init(
+            snapshot: CodexProvider.Snapshot?,
+            failure: String?,
+            needsReconnect: Bool,
+            oauthNeedsReconnect: Bool = false
+        ) {
+            self.snapshot = snapshot
+            self.failure = failure
+            self.needsReconnect = needsReconnect
+            self.oauthNeedsReconnect = oauthNeedsReconnect
+        }
     }
 
     /// One Claude account's reading. A statusline reading needs no login, so
@@ -251,22 +379,25 @@ enum ClaudeProvider {
         case (let reading?, .success(let windows)):
             return .init(
                 snapshot: mergeUsageEndpointWindows(windows, into: reading, capturedAt: now),
-                failure: nil, needsReconnect: false)
-        case (let reading?, .failure):
+                failure: nil, needsReconnect: false, oauthNeedsReconnect: false)
+        case (let reading?, .failure(let error)):
             return .init(
                 snapshot: mergeStatuslineSnapshot(
                     reading, preservingModelWindowsFrom: cached, now: now),
-                failure: nil, needsReconnect: false)
+                failure: nil,
+                needsReconnect: false,
+                oauthNeedsReconnect: isAuthenticationFailure(error))
         case (nil, .success(let windows)):
             return .init(
                 snapshot: .init(windows: windows, plan: nil, capturedAt: now),
-                failure: nil, needsReconnect: false)
+                failure: nil, needsReconnect: false, oauthNeedsReconnect: false)
         case (nil, .failure(let error)):
             let isAuth = isAuthenticationFailure(error)
             return .init(
                 snapshot: nil,
                 failure: isAuth ? reconnectAccountMessage : error.localizedDescription,
-                needsReconnect: isAuth)
+                needsReconnect: isAuth,
+                oauthNeedsReconnect: isAuth)
         }
     }
 

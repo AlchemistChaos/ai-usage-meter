@@ -9,7 +9,11 @@ struct ProviderAccountGroup: Identifiable {
 
 enum AccountPresentation {
     static func groups(_ accounts: [Account]) -> [ProviderAccountGroup] {
-        [ProviderKind.claude, ProviderKind.codex].map { provider in
+        var order: [ProviderKind] = [.claude, .codex]
+        if accounts.contains(where: { $0.provider == .gemini }) {
+            order.append(.gemini)
+        }
+        return order.map { provider in
             let matching = accounts.filter { $0.provider == provider }
             return ProviderAccountGroup(
                 provider: provider,
@@ -33,7 +37,12 @@ enum AccountPresentation {
         guard let expected, let signedIn,
               expected.lowercased() != signedIn.lowercased()
         else { return nil }
-        let site = provider == .claude ? "claude.ai" : "chatgpt.com"
+        let site: String
+        switch provider {
+        case .claude: site = "claude.ai"
+        case .codex: site = "chatgpt.com"
+        case .gemini: site = "antigravity"
+        }
         return "You signed in as \(signedIn), not \(expected). In Chrome, switch \(site) to \(expected), then click Reconnect again."
     }
 
@@ -122,6 +131,31 @@ enum AccountPresentation {
                 .map(String.init) ?? "—"
             parts.append("C \(weekly)")
         }
+        if let gemini = accounts.first(where: {
+            $0.provider == .gemini && $0.isActive
+        }) {
+            var hasGeminiMetric = false
+            let selectedGeminiMetricCount = [
+                selection.showsGeminiFiveHour,
+                selection.showsGeminiWeekly,
+            ].filter { $0 }.count
+            if selection.showsGeminiFiveHour {
+                let value = remaining(in: gemini, windowMinutes: 300)
+                    .map(String.init) ?? "—"
+                parts.append(
+                    selectedGeminiMetricCount > 1
+                        ? "G 5h \(value)"
+                        : "G \(value)")
+                hasGeminiMetric = true
+            }
+            if selection.showsGeminiWeekly {
+                let value = remaining(in: gemini, windowMinutes: 10_080)
+                    .map(String.init) ?? "—"
+                parts.append(hasGeminiMetric
+                    ? "W \(value)"
+                    : "G W \(value)")
+            }
+        }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
@@ -138,7 +172,8 @@ enum AccountPresentation {
     }
 
     private static func fableRemaining(in account: Account) -> Int? {
-        account.windows.first(where: {
+        guard account.status.isUsable else { return nil }
+        return account.windows.first(where: {
             $0.label.localizedCaseInsensitiveContains("fable")
         }).map {
             Int($0.remainingPercent.rounded())

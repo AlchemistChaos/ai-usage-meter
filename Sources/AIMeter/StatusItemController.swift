@@ -157,7 +157,13 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
                 fallback: MenuBarSelection.standard.showsClaudeFable),
             showsCodexWeekly: preference(
                 MenuBarPreferenceKey.codexWeekly,
-                fallback: MenuBarSelection.standard.showsCodexWeekly))
+                fallback: MenuBarSelection.standard.showsCodexWeekly),
+            showsGeminiFiveHour: preference(
+                MenuBarPreferenceKey.geminiFiveHour,
+                fallback: MenuBarSelection.standard.showsGeminiFiveHour),
+            showsGeminiWeekly: preference(
+                MenuBarPreferenceKey.geminiWeekly,
+                fallback: MenuBarSelection.standard.showsGeminiWeekly))
         let label = AccountPresentation.menuLabel(
             for: manager.accounts,
             selection: selection)

@@ -34,12 +34,13 @@ struct UsageWindow: Identifiable, Hashable {
 }
 
 enum ProviderKind: String, Codable, CaseIterable {
-    case codex, claude
+    case codex, claude, gemini
 
     var displayName: String {
         switch self {
         case .codex: return "Codex"
         case .claude: return "Claude Code"
+        case .gemini: return "Gemini"
         }
     }
 }
@@ -103,6 +104,9 @@ struct Account: Identifiable {
     let isActive: Bool
     let windows: [UsageWindow]
     let status: DataStatus
+    /// True when base statusline usage is still healthy, but AI Meter's OAuth
+    /// session expired so model-scoped limits (e.g. Fable) cannot refresh live.
+    let oauthNeedsReconnect: Bool
 
     init(
         provider: ProviderKind,
@@ -111,7 +115,8 @@ struct Account: Identifiable {
         plan: String?,
         isActive: Bool,
         windows: [UsageWindow],
-        status: DataStatus
+        status: DataStatus,
+        oauthNeedsReconnect: Bool = false
     ) {
         self.provider = provider
         self.profileName = profileName
@@ -120,6 +125,7 @@ struct Account: Identifiable {
         self.isActive = isActive
         self.windows = windows
         self.status = status
+        self.oauthNeedsReconnect = oauthNeedsReconnect
     }
 
     var label: String { email ?? profileName }
@@ -127,7 +133,8 @@ struct Account: Identifiable {
     /// A copy with a different display email — used only by demo mode.
     func relabelled(_ newEmail: String) -> Account {
         Account(provider: provider, profileName: profileName, email: newEmail,
-                plan: plan, isActive: isActive, windows: windows, status: status)
+                plan: plan, isActive: isActive, windows: windows, status: status,
+                oauthNeedsReconnect: oauthNeedsReconnect)
     }
 
     /// Placeholder identities so marketing screenshots never expose real

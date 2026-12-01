@@ -74,7 +74,23 @@ enum Diagnostics {
             print("  email: \(id.email ?? "—")  plan: \(id.plan ?? "—")")
         }
         print("  profiles: \(ClaudeProvider.listProfiles())")
+        for uuid in ClaudeProvider.listProfiles() {
+            let stored = ClaudeProvider.storedProfile(uuid)
+            let tok = ClaudeProvider.profileToken(uuid)
+            let expText = tok?.expiresAt.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? "unknown"
+            let state = (tok?.isExpired ?? true) ? "expired (reconnect for Fable)" : "valid"
+            print("  - \(stored.email ?? uuid): \(state), exp \(expText)")
+        }
 
+        print("\n[Gemini / Antigravity] agy CLI: \(AntigravityProvider.executableURL()?.path() ?? "not found")")
+        if AntigravityProvider.isInstalled() {
+            do {
+                let snap = try await AntigravityProvider.fetchSnapshot()
+                printSnapshot(snap)
+            } catch {
+                print("  unavailable: \(error.localizedDescription)")
+            }
+        }
     }
 
     private static func printSnapshot(_ snap: CodexProvider.Snapshot) {

@@ -22,6 +22,9 @@ enum ProfileStore {
             // AI Meter never reads or writes Claude Code's credential; its usage
             // arrives only through the per-account statusline readings.
             preconditionFailure("Claude Code's credential is off-limits to AI Meter")
+        case .gemini:
+            // Antigravity (`agy`) usage is polled directly through `agy -p /usage`.
+            preconditionFailure("Antigravity credentials are managed by agy")
         }
     }
 

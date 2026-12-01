@@ -305,6 +305,65 @@ enum ClaudeProviderHarness {
                "a dead login must not hide the statusline reading")
         expect(coveredDead.failure == nil && !coveredDead.needsReconnect,
                "an account covered by the statusline must not show a dead-login error")
+        expect(coveredDead.oauthNeedsReconnect,
+               "a dead OAuth login on a statusline-covered account should flag scoped-limit reconnect")
+
+        // Top-level seven_day_fable / seven_day_opus and non-fractional ISO timestamps
+        // returned by newer Anthropic OAuth usage responses must be parsed cleanly.
+        let topLevelFable = """
+        {
+          "five_hour": {"utilization": 12.0, "resets_at": "2026-11-30T08:00:00Z"},
+          "seven_day": {"utilization": 51.0, "resets_at": "2026-12-01T07:00:00Z"},
+          "seven_day_fable": {"utilization": 64.5, "resets_at": "2026-12-01T07:00:00Z"},
+          "seven_day_opus": null
+        }
+        """
+        let topLevelWindows = try! ClaudeProvider.decodeUsageResponse(
+            data: Data(topLevelFable.utf8),
+            statusCode: 200)
+        expect(topLevelWindows.map(\.label) == ["5h", "Weekly", "Fable wk"],
+               "top-level seven_day_fable should be decoded as Fable wk")
+        expect(topLevelWindows.first(where: { $0.label == "Fable wk" })?.usedPercent == 64.5,
+               "top-level seven_day_fable utilization should be preserved")
+        expect(topLevelWindows.first(where: { $0.label == "Fable wk" })?.resetsAt != nil,
+               "non-fractional ISO8601 resets_at should be parsed")
+
+        // Statusline payloads that include seven_day_fable should surface it directly.
+        let statuslineWithFable = """
+        {
+          "model": {"id": "claude-fable-5-2", "display_name": "Fable 5.2"},
+          "rate_limits": {
+            "seven_day": {"used_percentage": 51, "resets_at": 1796108400},
+            "seven_day_fable": {"used_percentage": 78, "resets_at": 1796108400}
+          }
+        }
+        """
+        let decodedStatuslineFable = ClaudeProvider.decodeStatuslineSnapshot(
+            data: Data(statuslineWithFable.utf8),
+            capturedAt: capturedAt)
+        expect(decodedStatuslineFable?.windows.map(\.label) == ["Weekly", "Fable wk"],
+               "statusline rate_limits.seven_day_fable should decode as Fable wk")
+        expect(decodedStatuslineFable?.windows.first(where: { $0.label == "Fable wk" })?.usedPercent == 78,
+               "statusline Fable percentage should be parsed")
+
+        // Stale cached Fable windows with no resetsAt (e.g. old 0% readings after
+        // OAuth expired) must not be immortalized across statusline refreshes.
+        let zombieCachedFable = CachedSnapshot(
+            accountID: "claude:zombie",
+            capturedAt: capturedAt.addingTimeInterval(-3600),
+            plan: nil,
+            windows: [
+                .init(label: "Weekly", usedPercent: 51, windowMinutes: 10_080,
+                      resetsAt: capturedAt.addingTimeInterval(86_400)),
+                .init(label: "Fable wk", usedPercent: 0, windowMinutes: 10_080,
+                      resetsAt: nil),
+            ])
+        let mergedZombie = ClaudeProvider.mergeStatuslineSnapshot(
+            statuslineSnapshot!,
+            preservingModelWindowsFrom: zombieCachedFable,
+            now: capturedAt)
+        expect(mergedZombie.windows.first(where: { $0.label == "Fable wk" }) == nil,
+               "unverified cached Fable window without resetsAt must not survive statusline refresh")
 
         let coveredLive = ClaudeProvider.accountUsage(
             statusline: reading, endpoint: .success(endpoint), cached: nil, now: now)

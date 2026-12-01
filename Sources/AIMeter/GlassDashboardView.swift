@@ -20,6 +20,10 @@ struct GlassDashboardView: View {
     private var showsClaudeFable = MenuBarSelection.standard.showsClaudeFable
     @AppStorage(MenuBarPreferenceKey.codexWeekly, store: AppPreferences.store)
     private var showsCodexWeekly = MenuBarSelection.standard.showsCodexWeekly
+    @AppStorage(MenuBarPreferenceKey.geminiFiveHour, store: AppPreferences.store)
+    private var showsGeminiFiveHour = MenuBarSelection.standard.showsGeminiFiveHour
+    @AppStorage(MenuBarPreferenceKey.geminiWeekly, store: AppPreferences.store)
+    private var showsGeminiWeekly = MenuBarSelection.standard.showsGeminiWeekly
     private let maxDashboardHeight: CGFloat = 680
     private let columns = Array(
         repeating: GridItem(.flexible(), spacing: 6),
@@ -128,6 +132,8 @@ struct GlassDashboardView: View {
                     Toggle("Claude weekly", isOn: $showsClaudeWeekly)
                     Toggle("Claude Fable", isOn: $showsClaudeFable)
                     Toggle("Codex weekly", isOn: $showsCodexWeekly)
+                    Toggle("Gemini 5-hour", isOn: $showsGeminiFiveHour)
+                    Toggle("Gemini weekly", isOn: $showsGeminiWeekly)
                 }
 
                 Divider()
@@ -221,9 +227,15 @@ private struct ProviderGlassSection: View {
     }
 
     private var providerBackground: AnyShapeStyle {
-        let tint = group.provider == .claude
-            ? Color(red: 0.84, green: 0.42, blue: 0.25)
-            : Color(red: 0.31, green: 0.47, blue: 0.95)
+        let tint: Color
+        switch group.provider {
+        case .claude:
+            tint = Color(red: 0.84, green: 0.42, blue: 0.25)
+        case .codex:
+            tint = Color(red: 0.31, green: 0.47, blue: 0.95)
+        case .gemini:
+            tint = Color(red: 0.16, green: 0.68, blue: 0.72)
+        }
         return AnyShapeStyle(LinearGradient(
             colors: [tint.opacity(0.17), .white.opacity(0.035)],
             startPoint: .topLeading,
@@ -276,15 +288,31 @@ private struct EmailLabel: View {
 private struct ProviderHeader: View {
     let provider: ProviderKind
 
+    private var title: String {
+        switch provider {
+        case .claude: return "Claude"
+        case .codex: return "Codex"
+        case .gemini: return "Gemini"
+        }
+    }
+
+    private var sourceSubtitle: String {
+        switch provider {
+        case .claude: return "API usage"
+        case .codex: return "Local logs"
+        case .gemini: return "Antigravity CLI"
+        }
+    }
+
     var body: some View {
         HStack(spacing: 8) {
-            Text(provider == .claude ? "Claude" : "Codex")
+            Text(title)
                 .font(.system(size: 9, weight: .semibold))
                 .foregroundStyle(.white)
 
             Spacer()
 
-            Text(provider == .claude ? "API usage" : "Local logs")
+            Text(sourceSubtitle)
                 .font(.system(size: 9, weight: .medium))
                 .foregroundStyle(.secondary)
         }
@@ -314,6 +342,8 @@ private struct ActiveAccountCard: View {
                 Spacer()
                 if broken {
                     ReconnectButton(onReconnect: onReconnect)
+                } else if account.oauthNeedsReconnect {
+                    ScopedReconnectButton(onReconnect: onReconnect)
                 } else {
                     Text(account.status.description)
                         .font(.system(size: 9))
@@ -359,6 +389,25 @@ private struct ReconnectButton: View {
             .padding(.vertical, 2)
             .background(Capsule().fill(Color.red.opacity(0.85)))
             .help("Sign in to this account again in the browser")
+    }
+}
+
+/// Shown when statusline usage (5h/Weekly) is still healthy, but AI Meter's
+/// own Claude OAuth login expired so model-scoped limits (like Fable) cannot
+/// refresh until the account is reconnected.
+private struct ScopedReconnectButton: View {
+    let onReconnect: () -> Void
+    var compact = false
+
+    var body: some View {
+        Button(compact ? "Fable ↻" : "Reconnect Fable", action: onReconnect)
+            .buttonStyle(.plain)
+            .font(.system(size: compact ? 8 : 8.5, weight: .semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, compact ? 5 : 6)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(Color.orange.opacity(0.85)))
+            .help("AI Meter's OAuth token expired — reconnect to track Fable & model-scoped limits")
     }
 }
 
@@ -438,6 +487,8 @@ private struct CompactAccountCard: View {
                     Spacer(minLength: 2)
                     if broken {
                         ReconnectButton(onReconnect: onReconnect)
+                    } else if account.oauthNeedsReconnect {
+                        ScopedReconnectButton(onReconnect: onReconnect, compact: true)
                     } else {
                         Text(primary.windowMinutes >= 7 * 24 * 60
                              ? "weekly left"
