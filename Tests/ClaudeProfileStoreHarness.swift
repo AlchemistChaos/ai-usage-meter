@@ -85,6 +85,12 @@ enum ClaudeProfileStoreHarness {
             atPath: backups.path())) ?? []).count == 1,
             "legacy migration must create exactly one backup")
 
+        try ClaudeProfileStore.remove(accountUUID: "account-b", root: root)
+        expect(ClaudeProfileStore.record(accountUUID: "account-b", root: root) == nil,
+               "removed Claude profile should disappear from disk")
+        expect(ClaudeProfileStore.list(root: root).count == 2,
+               "removing one profile should leave remaining profiles intact")
+
         print("PASS: UUID-keyed Claude profile storage")
     }
 }

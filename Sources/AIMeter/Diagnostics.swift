@@ -80,6 +80,19 @@ enum Diagnostics {
             let expText = tok?.expiresAt.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? "unknown"
             let state = (tok?.isExpired ?? true) ? "expired (reconnect for Fable)" : "valid"
             print("  - \(stored.email ?? uuid): \(state), exp \(expText)")
+            if let tok, !tok.isExpired {
+                do {
+                    let windows = try await ClaudeProvider.fetchUsage(token: tok.accessToken)
+                    for w in windows {
+                        print(String(
+                            format: "      %-12@ %5.1f%% used, %d min, resets in %@",
+                            w.label as NSString, w.usedPercent, w.windowMinutes,
+                            w.resetsInDescription as NSString))
+                    }
+                } catch {
+                    print("      live usage error: \(error.localizedDescription)")
+                }
+            }
         }
 
         print("\n[Gemini / Antigravity] agy CLI: \(AntigravityProvider.executableURL()?.path() ?? "not found")")

@@ -82,4 +82,12 @@ enum SnapshotCache {
             try? data.write(to: fileURL, options: .atomic)
         }
     }
+
+    static func remove(accountID: String) {
+        var all = loadAll()
+        guard all.removeValue(forKey: accountID) != nil else { return }
+        if let data = try? JSONEncoder().encode(all) {
+            try? data.write(to: fileURL, options: .atomic)
+        }
+    }
 }

@@ -33,15 +33,15 @@ struct GlassDashboardView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 header
+                if hasTransientStatus {
+                    DashboardTransientStatus(manager: manager)
+                }
                 ForEach(AccountPresentation.groups(manager.accounts)) { group in
                     ProviderGlassSection(
                         group: group,
                         manager: manager,
                         blurEmails: blurEmails,
                         columns: columns)
-                }
-                if hasTransientStatus {
-                    DashboardTransientStatus(manager: manager)
                 }
             }
             .padding(13)
@@ -125,6 +125,19 @@ struct GlassDashboardView: View {
                     }
                 }
 
+                if !manager.removableAccounts.isEmpty {
+                    Menu("Remove account") {
+                        ForEach(manager.removableAccounts) { account in
+                            Button(
+                                "\(account.label) (\(account.provider.displayName))",
+                                role: .destructive
+                            ) {
+                                manager.removeAccount(account)
+                            }
+                        }
+                    }
+                }
+
                 Divider()
 
                 Menu("Menu bar") {
@@ -186,7 +199,9 @@ private struct ProviderGlassSection: View {
                 ActiveAccountCard(
                     account: active,
                     blurEmails: blurEmails,
-                    onReconnect: { manager.reconnect(active) })
+                    canRemove: manager.canRemove(active),
+                    onReconnect: { manager.reconnect(active) },
+                    onRemove: { manager.removeAccount(active) })
             }
 
             if !group.inactive.isEmpty {
@@ -204,7 +219,9 @@ private struct ProviderGlassSection: View {
                         CompactAccountCard(
                             account: account,
                             blurEmails: blurEmails,
-                            onReconnect: { manager.reconnect(account) })
+                            canRemove: manager.canRemove(account),
+                            onReconnect: { manager.reconnect(account) },
+                            onRemove: { manager.removeAccount(account) })
                     }
                 }
             }
@@ -322,7 +339,17 @@ private struct ProviderHeader: View {
 private struct ActiveAccountCard: View {
     let account: Account
     let blurEmails: Bool
+    let canRemove: Bool
     let onReconnect: () -> Void
+    let onRemove: () -> Void
+
+    private var showsMissingFableHint: Bool {
+        account.provider == .claude
+            && account.oauthNeedsReconnect
+            && !account.windows.contains(where: {
+                $0.label.localizedCaseInsensitiveContains("fable")
+            })
+    }
 
     var body: some View {
         let broken = AccountPresentation.needsReconnect(account)
@@ -361,6 +388,21 @@ private struct ActiveAccountCard: View {
                     ActiveWindowRow(window: window)
                 }
                 .opacity(broken ? 0.4 : 1)
+
+                if showsMissingFableHint {
+                    HStack(spacing: 7) {
+                        Text("Fable wk")
+                            .font(.system(size: 10, weight: .medium, design: .rounded))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 56, alignment: .leading)
+                            .lineLimit(1)
+                        Text("OAuth expired — click Reconnect Fable to track live 5h & Fable limits")
+                            .font(.system(size: 9))
+                            .foregroundStyle(.orange.opacity(0.9))
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+                }
             }
         }
         .padding(.horizontal, 9)
@@ -372,6 +414,15 @@ private struct ActiveAccountCard: View {
         }
         .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
         .modifier(BrokenAccountHighlight(isBroken: broken, cornerRadius: 11))
+        .contextMenu {
+            if account.provider != .gemini {
+                Button("Reconnect", action: onReconnect)
+            }
+            if canRemove {
+                Divider()
+                Button("Remove Account", role: .destructive, action: onRemove)
+            }
+        }
     }
 }
 
@@ -437,7 +488,7 @@ private struct ActiveWindowRow: View {
             Text(window.label)
                 .font(.system(size: 10, weight: .medium, design: .rounded))
                 .foregroundStyle(.secondary)
-                .frame(width: 50, alignment: .leading)
+                .frame(width: 56, alignment: .leading)
                 .lineLimit(1)
             RemainingBar(remaining: window.remainingPercent, height: 4)
             Text("\(Int(window.remainingPercent.rounded()))% left")
@@ -457,7 +508,9 @@ private struct ActiveWindowRow: View {
 private struct CompactAccountCard: View {
     let account: Account
     let blurEmails: Bool
+    let canRemove: Bool
     let onReconnect: () -> Void
+    let onRemove: () -> Void
     @State private var hovering = false
     @State private var showingResetDetails = false
 
@@ -546,18 +599,42 @@ private struct CompactAccountCard: View {
         .onHover { hovering = $0 }
         .onTapGesture { showingResetDetails.toggle() }
         .popover(isPresented: $showingResetDetails, arrowEdge: .bottom) {
-            ResetDetailsPopover(account: account, blurEmails: blurEmails)
+            ResetDetailsPopover(
+                account: account,
+                blurEmails: blurEmails,
+                canRemove: canRemove,
+                onReconnect: {
+                    showingResetDetails = false
+                    onReconnect()
+                },
+                onRemove: {
+                    showingResetDetails = false
+                    onRemove()
+                })
+        }
+        .contextMenu {
+            if account.provider != .gemini {
+                Button("Reconnect", action: onReconnect)
+            }
+            if canRemove {
+                Divider()
+                Button("Remove Account", role: .destructive, action: onRemove)
+            }
         }
         .accessibilityAction(named: "Show reset times") {
             showingResetDetails = true
         }
-        .help("Click for reset times · data \(account.status.description)")
+        .help("Click for reset times · right-click to remove · data \(account.status.description)")
     }
 }
 
 private struct ResetDetailsPopover: View {
     let account: Account
     let blurEmails: Bool
+    let canRemove: Bool
+    let onReconnect: () -> Void
+    let onRemove: () -> Void
+    @State private var confirmingRemove = false
 
     var body: some View {
         let windows = AccountPresentation.detailWindows(for: account)
@@ -577,7 +654,7 @@ private struct ResetDetailsPopover: View {
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
                         Text(window.label)
                             .font(.system(size: 10, weight: .semibold, design: .rounded))
-                            .frame(width: 48, alignment: .leading)
+                            .frame(width: 56, alignment: .leading)
                         Text("\(Int(window.remainingPercent.rounded()))% left")
                             .font(.system(size: 10, weight: .semibold, design: .rounded))
                             .monospacedDigit()
@@ -591,12 +668,34 @@ private struct ResetDetailsPopover: View {
                 }
             }
 
-            Text("Data \(account.status.description)")
-                .font(.system(size: 9))
-                .foregroundStyle(.tertiary)
+            HStack(spacing: 8) {
+                Text("Data \(account.status.description)")
+                    .font(.system(size: 9))
+                    .foregroundStyle(.tertiary)
+                Spacer()
+                if account.provider != .gemini {
+                    Button("Reconnect", action: onReconnect)
+                        .buttonStyle(.plain)
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(.orange)
+                }
+                if canRemove {
+                    if confirmingRemove {
+                        Button("Confirm Remove", role: .destructive, action: onRemove)
+                            .buttonStyle(.plain)
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(.red)
+                    } else {
+                        Button("Remove") { confirmingRemove = true }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(.red.opacity(0.85))
+                    }
+                }
+            }
         }
         .padding(12)
-        .frame(width: 310, alignment: .leading)
+        .frame(width: 318, alignment: .leading)
         .preferredColorScheme(.dark)
     }
 }

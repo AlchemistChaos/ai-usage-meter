@@ -215,6 +215,20 @@ enum AccountPresentationHarness {
                 == "A 5h — · W — · F —",
             "errored Claude accounts must not leak stale Fable percentages into the menu bar")
 
+        let dualFableClaude = account(
+            .claude, "dual-fable", active: true,
+            windows: [
+                fiveHour,
+                weekly,
+                window("Fable wk", minutes: 10_080, used: 0),
+                window("Fable 5.2 wk", minutes: 10_080, used: 74),
+            ])
+        expect(
+            AccountPresentation.menuLabel(
+                for: [dualFableClaude], selection: allMetrics)
+                == "A 5h 75 · W 51 · F 26",
+            "menu bar Fable metric should report the most constrained Fable bucket")
+
         let weeklyOnly = MenuBarSelection(
             showsClaudeFiveHour: false,
             showsClaudeWeekly: true,

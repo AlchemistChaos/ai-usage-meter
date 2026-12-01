@@ -365,6 +365,24 @@ enum ClaudeProviderHarness {
         expect(mergedZombie.windows.first(where: { $0.label == "Fable wk" }) == nil,
                "unverified cached Fable window without resetsAt must not survive statusline refresh")
 
+        // Distinct Fable buckets (e.g. Fable 5 and Fable 5.2) must stay separate
+        // so Fable 5.2's dedicated quota is never swallowed by an unused generic Fable key.
+        let dualFable = """
+        {
+          "five_hour": {"utilization": 5.0, "resets_at": "2026-12-01T08:00:00Z"},
+          "seven_day": {"utilization": 20.0, "resets_at": "2026-12-03T17:00:00Z"},
+          "seven_day_fable": {"utilization": 0.0, "resets_at": null},
+          "seven_day_fable_5_2": {"utilization": 74.0, "resets_at": "2026-12-03T17:00:00Z"}
+        }
+        """
+        let dualFableWindows = try! ClaudeProvider.decodeUsageResponse(
+            data: Data(dualFable.utf8),
+            statusCode: 200)
+        expect(dualFableWindows.map(\.label) == ["5h", "Weekly", "Fable wk", "Fable 5.2 wk"],
+               "distinct Fable 5.2 bucket should preserve its own label alongside Fable wk")
+        expect(dualFableWindows.first(where: { $0.label == "Fable 5.2 wk" })?.usedPercent == 74.0,
+               "Fable 5.2 utilization should be preserved")
+
         let coveredLive = ClaudeProvider.accountUsage(
             statusline: reading, endpoint: .success(endpoint), cached: nil, now: now)
         expect(coveredLive.snapshot?.windows.map(\.label) == ["5h", "Fable wk"],

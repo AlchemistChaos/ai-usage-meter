@@ -110,18 +110,29 @@ enum ClaudeProvider {
     }
 
     private static func humanizeModelScope(_ raw: String) -> String {
-        let lower = raw.lowercased()
+        let cleaned = raw
+            .replacingOccurrences(of: "claude-", with: "")
+            .replacingOccurrences(of: "claude_", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = cleaned.lowercased()
+        // Keep distinct Fable versions separated (e.g. fable_5_2 -> "Fable 5.2")
+        // so Fable 5.2's dedicated bucket never collides with generic Fable.
+        if lower.hasPrefix("fable") {
+            let suffix = cleaned.dropFirst("fable".count)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "-_ "))
+            if suffix.isEmpty { return "Fable" }
+            let version = suffix
+                .replacingOccurrences(of: "_", with: ".")
+                .replacingOccurrences(of: "-", with: ".")
+            return "Fable \(version)"
+        }
         if lower.contains("fable") { return "Fable" }
         if lower.contains("opus") { return "Opus" }
         if lower.contains("sonnet") { return "Sonnet" }
         if lower.contains("haiku") { return "Haiku" }
-        let cleaned = raw
-            .replacingOccurrences(of: "claude-", with: "")
-            .replacingOccurrences(of: "claude_", with: "")
-            .replacingOccurrences(of: "_", with: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleaned.isEmpty else { return raw }
-        return cleaned.prefix(1).uppercased() + cleaned.dropFirst()
+        let spaced = cleaned.replacingOccurrences(of: "_", with: " ")
+        guard !spaced.isEmpty else { return raw }
+        return spaced.prefix(1).uppercased() + spaced.dropFirst()
     }
 
     private static func appendScopedWindows(
@@ -147,27 +158,43 @@ enum ClaudeProvider {
             return reset
         }
 
+        func extractModelName(from entry: [String: Any]) -> String? {
+            if let scope = entry["scope"] as? [String: Any] {
+                if let modelObj = scope["model"] as? [String: Any] {
+                    if let v = modelObj["display_name"] as? String, !v.isEmpty { return v }
+                    if let v = modelObj["name"] as? String, !v.isEmpty { return v }
+                    if let v = modelObj["id"] as? String, !v.isEmpty { return humanizeModelScope(v) }
+                }
+                if let v = scope["model"] as? String, !v.isEmpty { return humanizeModelScope(v) }
+                if let v = scope["model_family"] as? String, !v.isEmpty { return humanizeModelScope(v) }
+                if let v = scope["name"] as? String, !v.isEmpty { return humanizeModelScope(v) }
+            }
+            if let v = entry["scope"] as? String, !v.isEmpty { return humanizeModelScope(v) }
+            if let v = entry["display_name"] as? String, !v.isEmpty { return v }
+            if let v = entry["label"] as? String, !v.isEmpty { return v }
+            if let v = entry["name"] as? String, !v.isEmpty { return v }
+            return nil
+        }
+
         // 1. Model-scoped entries in the `limits` array (e.g. weekly_scoped Fable).
         if let limits = root["limits"] as? [[String: Any]] {
             for l in limits {
-                guard let kind = l["kind"] as? String,
-                      kind != "session", kind != "weekly_all",
+                let kind = (l["kind"] as? String) ?? ""
+                guard kind != "session", kind != "weekly_all",
                       let percent = parseDouble(
-                        l["percent"] ?? l["utilization"] ?? l["used_percentage"]),
-                      let scope = l["scope"] as? [String: Any]
+                        l["percent"] ?? l["utilization"] ?? l["used_percentage"])
                 else { continue }
-                let modelObj = scope["model"] as? [String: Any]
-                let modelName = (modelObj?["display_name"] as? String)
-                    ?? (modelObj?["name"] as? String)
-                    ?? (modelObj?["id"] as? String).map(humanizeModelScope)
-                    ?? (scope["model"] as? String).map(humanizeModelScope)
+                let modelName = extractModelName(from: l)
+                guard modelName != nil || !kind.isEmpty else { continue }
                 let isWeekly = (l["group"] as? String) == "weekly"
                     || kind.localizedCaseInsensitiveContains("weekly")
                     || kind.localizedCaseInsensitiveContains("seven_day")
                 let minutes = isWeekly ? 10_080 : 300
                 let resets = normalizeReset(parseDate(l["resets_at"]), minutes: minutes)
-                let label = "\(modelName ?? kind) \(isWeekly ? "wk" : "")"
-                    .trimmingCharacters(in: .whitespaces)
+                let baseName = modelName ?? humanizeModelScope(kind)
+                let label = baseName.lowercased().hasSuffix("wk") || baseName.lowercased().hasSuffix("5h")
+                    ? baseName
+                    : "\(baseName) \(isWeekly ? "wk" : "")".trimmingCharacters(in: .whitespaces)
                 addUnique(UsageWindow(
                     label: label,
                     usedPercent: percent,

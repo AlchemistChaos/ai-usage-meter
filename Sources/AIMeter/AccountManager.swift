@@ -809,6 +809,66 @@ final class AccountManager: ObservableObject {
         return result
     }
 
+    /// Saved Claude and Codex profiles that AI Meter owns on disk and can
+    /// remove without touching the CLI's own active credential files.
+    func canRemove(_ account: Account) -> Bool {
+        switch account.provider {
+        case .claude:
+            return ClaudeProfileStore.record(accountUUID: account.profileName) != nil
+        case .codex:
+            return ProfileStore.listProfiles(.codex).contains(account.profileName)
+        case .gemini:
+            return false
+        }
+    }
+
+    var removableAccounts: [Account] {
+        accounts.filter { canRemove($0) }
+    }
+
+    func removeAccount(_ account: Account) {
+        switch account.provider {
+        case .claude:
+            let uuid = account.profileName
+            let activeUUID = ClaudeProvider.identity()?.accountUuid
+            do {
+                try ClaudeProfileStore.remove(accountUUID: uuid)
+                claudeProfileErrorsByUUID.removeValue(forKey: uuid)
+                claudeOAuthReconnectUUIDs.remove(uuid)
+                if uuid != activeUUID {
+                    SnapshotCache.remove(accountID: "claude:\(uuid)")
+                    let statuslineFile = ClaudeProvider.statuslineByAccountDirectory()
+                        .appending(path: "\(uuid).json")
+                    try? FileManager.default.removeItem(at: statuslineFile)
+                }
+                rebuildAccounts()
+            } catch {
+                lastError = "Remove Claude account: \(error.localizedDescription)"
+            }
+        case .codex:
+            let profileName = account.profileName
+            let credential = ProfileStore.profileFile(.codex, profileName)
+            let savedID = CodexProvider.accountIdentity(at: credential)
+            let activeID = CodexProvider.accountIdentity(
+                at: ProfileStore.activeCredentialPath(.codex))
+            do {
+                try ProfileStore.removeProfile(.codex, name: profileName)
+                if let savedID {
+                    codexProfileErrorsByAccountID.removeValue(forKey: savedID)
+                    lastCodexProfilePoll.removeValue(forKey: savedID)
+                    if savedID != activeID {
+                        SnapshotCache.remove(accountID: savedID)
+                    }
+                }
+                rebuildAccounts()
+            } catch {
+                lastError = "Remove Codex account: \(error.localizedDescription)"
+            }
+        case .gemini:
+            break
+        }
+    }
+
     /// The account with the most headroom, among those we have real data for.
     var recommended: Account? {
         accounts

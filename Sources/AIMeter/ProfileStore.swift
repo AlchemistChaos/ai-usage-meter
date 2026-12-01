@@ -54,6 +54,13 @@ enum ProfileStore {
             .sorted()
     }
 
+    static func removeProfile(_ provider: ProviderKind, name: String) throws {
+        let dir = profilesDir(provider).appending(path: name)
+        if FileManager.default.fileExists(atPath: dir.path()) {
+            try FileManager.default.removeItem(at: dir)
+        }
+    }
+
     /// Capture whatever credentials are currently live into a named profile.
     /// This is how you register an account: log in with the CLI, then import.
     @discardableResult

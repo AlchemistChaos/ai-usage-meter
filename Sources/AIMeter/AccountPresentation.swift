@@ -173,11 +173,13 @@ enum AccountPresentation {
 
     private static func fableRemaining(in account: Account) -> Int? {
         guard account.status.isUsable else { return nil }
-        return account.windows.first(where: {
-            $0.label.localizedCaseInsensitiveContains("fable")
-        }).map {
-            Int($0.remainingPercent.rounded())
-        }
+        // When multiple Fable buckets exist (e.g. Fable 5 and Fable 5.2), show
+        // the most constrained (lowest remaining) bucket so the menu bar reflects
+        // the active bottleneck.
+        return account.windows
+            .filter { $0.label.localizedCaseInsensitiveContains("fable") }
+            .min { $0.remainingPercent < $1.remainingPercent }
+            .map { Int($0.remainingPercent.rounded()) }
     }
 
     static func resetSummary(for window: UsageWindow) -> String {

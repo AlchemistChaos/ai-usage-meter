@@ -57,6 +57,16 @@ enum ClaudeProfileStore {
         decodeRecord(at: credentialURL(accountUUID: accountUUID, root: root))
     }
 
+    static func remove(
+        accountUUID: String,
+        root: URL = defaultRoot
+    ) throws {
+        let dir = profilesDirectory(root: root).appending(path: accountUUID)
+        if FileManager.default.fileExists(atPath: dir.path()) {
+            try FileManager.default.removeItem(at: dir)
+        }
+    }
+
     @discardableResult
     static func saveCredential(
         _ data: Data,
