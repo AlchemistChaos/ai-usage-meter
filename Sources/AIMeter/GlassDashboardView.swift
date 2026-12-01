@@ -518,6 +518,14 @@ private struct CompactAccountCard: View {
                 }
             } else if broken {
                 ReconnectButton(onReconnect: onReconnect)
+            } else if account.oauthNeedsReconnect {
+                VStack(alignment: .leading, spacing: 4) {
+                    ScopedReconnectButton(onReconnect: onReconnect, compact: false)
+                    Text("Window reset · reconnect for live")
+                        .font(.system(size: 8.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
             } else {
                 Text(account.status.description)
                     .font(.system(size: 9))

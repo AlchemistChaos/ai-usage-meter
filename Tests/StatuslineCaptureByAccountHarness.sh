@@ -42,4 +42,19 @@ grep -q '"used_percentage":22' "$by/uuid-work.json" || fail "unattributed readin
 # Legacy single-file output stays for older AI Meter builds.
 [ -f "$home/.ccmanager/claude-statusline/latest.json" ] || fail "latest.json no longer written"
 
+# Cross-session guard: an older running session still emitting account A's
+# resets_at after /login switched ~/.claude.json to account B must not
+# overwrite account B's reading.
+printf '{"oauthAccount":{"accountUuid":"uuid-a"}}' > "$home/.claude.json"
+printf '{"session_id":"sess-a","transcript_path":"%s/.claude/projects/p/s.jsonl","rate_limits":{"seven_day":{"used_percentage":70,"resets_at":1800000000}}}' "$home" \
+  | env -u CLAUDE_CONFIG_DIR HOME="$home" bash "$script"
+printf '{"oauthAccount":{"accountUuid":"uuid-b"}}' > "$home/.claude.json"
+printf '{"session_id":"sess-b","transcript_path":"%s/.claude/projects/p/s.jsonl","rate_limits":{"seven_day":{"used_percentage":10,"resets_at":1800500000}}}' "$home" \
+  | env -u CLAUDE_CONFIG_DIR HOME="$home" bash "$script"
+# Now old sess-a fires again with uuid-a's reset timestamp while ~/.claude.json says uuid-b.
+printf '{"session_id":"sess-a","transcript_path":"%s/.claude/projects/p/s.jsonl","rate_limits":{"seven_day":{"used_percentage":83,"resets_at":1800000000}}}' "$home" \
+  | env -u CLAUDE_CONFIG_DIR HOME="$home" bash "$script"
+grep -q '"used_percentage":83' "$by/uuid-a.json" || fail "old session update did not route back to its original account"
+grep -q '"used_percentage":10' "$by/uuid-b.json" || fail "old session overwrote the newly logged-in account"
+
 echo "PASS: statusline readings are attributed per account at capture time"
